@@ -2,17 +2,19 @@
 """
 Generate performance benchmark charts as PNG files with transparent background.
 Compares V1, V2, V3, and JDK HashSet across all benchmarked operations.
-Saves PNG files into the script's directory.
+Supports both JMH CSV exports (Benchmark, Param: size, Score) and legacy
+semicolon-separated CSVs (Size, <operation>).
 """
 
 import csv
 import os
-import sys
+import zipfile
 import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.lines import Line2D
 import numpy as np
+import pandas as pd
 
 matplotlib.use('Agg')
 
@@ -22,60 +24,165 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Configuration
 # ──────────────────────────────────────────────────────────────────────────────
 
-FILES = {
-    'V1': os.path.join(BASE_DIR, 'CustomSetV1_performance.csv'),
-    'V2': os.path.join(BASE_DIR, 'CustomSetV2_performance.csv'),
-    'V3': os.path.join(BASE_DIR, 'CustomSetV3_performance.csv'),
-    'JDK': os.path.join(BASE_DIR, 'HashSet_performance.csv'),
+SOURCE_CANDIDATES = {
+    'V1': [
+        os.path.join(BASE_DIR, 'custom-set-v1-results.csv'),
+    ],
+    'V2': [
+        os.path.join(BASE_DIR, 'custom-set-v2-results.csv'),
+    ],
+    'V3': [
+        os.path.join(BASE_DIR, 'custom-set-v3-results.csv'),
+    ],
+    'JDK': [
+        os.path.join(BASE_DIR, 'hashset-results.csv'),
+    ],
 }
 
-OUTPUT_DIR = BASE_DIR
+SERIES_ORDER = ['V3', 'V2', 'V1', 'JDK']
+
+OUTPUT_DIR = os.path.join(BASE_DIR, 'V1_V2_V3_JDK')
+ZIP_PATH = os.path.join(BASE_DIR, 'V1_V2_V3_JDK_charts.zip')
 
 COLORS = {
     'V1': '#2ECFBF',       # Neon Teal
     'V2': '#9B6EF3',       # Neon Purple
-    'V3': '#FF5C5c',       # Neon Coral / Red for V3
-    'JDK': '#FFD166',      # Neon Yellow / Gold for HashSet
-    'bg': '#0D0D0D',
+    'V3': '#FF5C5C',       # Neon Coral / Red
+    'JDK': '#FFD166',      # Neon Yellow / Gold
     'grid': '#252525',
 }
 
-FIGURE_SIZE = (12, 6.2)
-DPI = 150
+FIGURE_SIZE = (12, 6.5)
+DPI = 300
 
-OPERATIONS = {
-    'add(E)': 'add',
-    'addAll(Collection)': 'addAll',
-    'clear()': 'clear',
-    'clone()': 'clone',
-    'constructor()': 'constructor',
-    'constructor(Collection)': 'constructorCollection',
-    'constructor(int)': 'constructorCapacity',
-    'constructor(int, double)': 'constructorCapacityLoadFactor',
-    'contains(Object)': 'contains',
-    'containsAll(Collection)': 'containsAll',
-    'equals(Object)': 'equals',
-    'hashCode()': 'hashCode',
-    'isEmpty()': 'isEmpty',
-    'iterator()': 'iterator',
-    'remove(Object)': 'remove',
-    'removeAll(Collection)': 'removeAll',
-    'retainAll(Collection)': 'retainAll',
-    'size()': 'size',
-    'spliterator()': 'spliterator',
-    'toArray()': 'toArray',
-    'toArray(T[])': 'toArrayT',
-    'toString()': 'toString',
+OP_META = {
+    'benchmarkConstructor': ('new Set()', 'constructor'),
+    'benchmarkConstructorCapacity': ('new Set(capacity)', 'constructorCapacity'),
+    'benchmarkConstructorCapacityLoadFactor': (
+        'new Set(capacity, loadFactor)',
+        'constructorCapacityLoadFactor',
+    ),
+    'benchmarkConstructorCollection': (
+        'new Set(collection)',
+        'constructorCollection',
+    ),
+    'benchmarkAdd': ('add(E)', 'add'),
+    'benchmarkAddAll': ('addAll(collection)', 'addAll'),
+    'benchmarkClear': ('clear()', 'clear'),
+    'benchmarkClone': ('clone()', 'clone'),
+    'benchmarkContainsHit': ('contains(hit)', 'containsHit'),
+    'benchmarkContainsMiss': ('contains(miss)', 'containsMiss'),
+    'benchmarkContainsNull': ('contains(null)', 'containsNull'),
+    'benchmarkContainsTreeBin': ('contains(treeBin)', 'containsTreeBin'),
+    'benchmarkContainsAll': ('containsAll(collection)', 'containsAll'),
+    'benchmarkDeserialize': ('deserialize()', 'deserialize'),
+    'benchmarkEquals': ('equals(other)', 'equals'),
+    'benchmarkHashCode': ('hashCode()', 'hashCode'),
+    'benchmarkIsEmpty': ('isEmpty()', 'isEmpty'),
+    'benchmarkIteratorRemoveAll': ('iter.remove()', 'iterRemove'),
+    'benchmarkIterator': ('iterator()', 'iterator'),
+    'benchmarkRemoveHit': ('remove(hit)', 'removeHit'),
+    'benchmarkRemoveMiss': ('remove(miss)', 'removeMiss'),
+    'benchmarkRemoveAndReadd': ('remove + add(key)', 'removeAndReadd'),
+    'benchmarkRemoveAndReaddNull': ('remove + add(null)', 'removeAndReaddNull'),
+    'benchmarkRemoveAndReaddTreeBin': (
+        'remove + add(treeBin)',
+        'removeAndReaddTreeBin',
+    ),
+    'benchmarkRemoveAllEqualSizeList': (
+        'removeAll(equalList)',
+        'removeAllEqualList',
+    ),
+    'benchmarkRemoveAllLargerSet': (
+        'removeAll(largerSet)',
+        'removeAllLargerSet',
+    ),
+    'benchmarkRemoveAllSmallList': (
+        'removeAll(smallList)',
+        'removeAllSmallList',
+    ),
+    'benchmarkRemoveIf': ('removeIf(predicate)', 'removeIf'),
+    'benchmarkRetainAllJdkHashSetArg': (
+        'retainAll(HashSet)',
+        'retainAllHashSet',
+    ),
+    'benchmarkRetainAllList': ('retainAll(list)', 'retainAllList'),
+    'benchmarkRetainAllOwnSetArg': ('retainAll(ownSet)', 'retainAllOwnSet'),
+    'benchmarkRetainAllTreeSetArg': ('retainAll(TreeSet)', 'retainAllTreeSet'),
+    'benchmarkSerialize': ('serialize()', 'serialize'),
+    'benchmarkSize': ('size()', 'size'),
+    'benchmarkSpliterator': ('spliterator()', 'spliterator'),
+    'benchmarkToArray': ('toArray()', 'toArray'),
+    'benchmarkToArrayT': ('toArray(T[])', 'toArrayT'),
+    'benchmarkToString': ('toString()', 'toString'),
+}
+
+LEGACY_COL_TO_OP = {
+    'add(E)': 'benchmarkAdd',
+    'addAll(Collection)': 'benchmarkAddAll',
+    'clear()': 'benchmarkClear',
+    'clone()': 'benchmarkClone',
+    'constructor()': 'benchmarkConstructor',
+    'constructor(Collection)': 'benchmarkConstructorCollection',
+    'constructor(int)': 'benchmarkConstructorCapacity',
+    'constructor(int, double)': 'benchmarkConstructorCapacityLoadFactor',
+    'contains(Object)': 'benchmarkContainsHit',
+    'containsAll(Collection)': 'benchmarkContainsAll',
+    'equals(Object)': 'benchmarkEquals',
+    'hashCode()': 'benchmarkHashCode',
+    'isEmpty()': 'benchmarkIsEmpty',
+    'iterator()': 'benchmarkIterator',
+    'remove(Object)': 'benchmarkRemoveHit',
+    'removeAll(Collection)': 'benchmarkRemoveAllEqualSizeList',
+    'retainAll(Collection)': 'benchmarkRetainAllList',
+    'size()': 'benchmarkSize',
+    'spliterator()': 'benchmarkSpliterator',
+    'toArray()': 'benchmarkToArray',
+    'toArray(T[])': 'benchmarkToArrayT',
+    'toString()': 'benchmarkToString',
 }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# CSV Loading
+# Data Loading
 # ──────────────────────────────────────────────────────────────────────────────
 
-def load_csv(filepath):
-    """Load semicolon-separated CSV file and return dict: {size: {op_name: time_value}}"""
-    data = {}
+def resolve_source_file(series_name):
+    """Return the first existing candidate CSV path for a series, or None."""
+    for path in SOURCE_CANDIDATES.get(series_name, []):
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def load_benchmark_file(filepath):
+    """
+    Load either a JMH CSV (Benchmark, Param: size, Score) or a semicolon CSV
+    (Size, <op_col>) into a DataFrame with columns ['op', 'size', 'score'].
+    """
+    with open(filepath, 'r', encoding='utf-8') as f:
+        first_line = f.readline()
+
+    if 'Benchmark' in first_line and 'Score' in first_line:
+        df = pd.read_csv(filepath)
+        df['op'] = df['Benchmark'].astype(str).str.split('.').str[-1]
+        size_col = 'Param: size' if 'Param: size' in df.columns else None
+        if size_col is None:
+            for col in df.columns:
+                if col.lower().endswith('size'):
+                    size_col = col
+                    break
+        if size_col is None:
+            raise ValueError(f"Could not find size column in JMH CSV: {filepath}")
+        out = pd.DataFrame({
+            'op': df['op'],
+            'size': pd.to_numeric(df[size_col], errors='coerce'),
+            'score': pd.to_numeric(df['Score'], errors='coerce'),
+        }).dropna(subset=['size', 'score'])
+        out['size'] = out['size'].astype(int)
+        return out.groupby(['op', 'size'], as_index=False)['score'].mean()
+
+    rows = []
     with open(filepath, 'r', encoding='utf-8') as f:
         reader = csv.DictReader(f, delimiter=';')
         for row in reader:
@@ -83,14 +190,15 @@ def load_csv(filepath):
             if not raw_size:
                 continue
             size = int(float(raw_size))
-            parsed = {}
             for k, v in row.items():
-                if k is None or k == 'Size':
+                if not k or k == 'Size':
                     continue
                 val = (v or '').strip()
-                parsed[k] = float(val) if val else np.nan
-            data[size] = parsed
-    return data
+                if not val:
+                    continue
+                op_key = LEGACY_COL_TO_OP.get(k, k)
+                rows.append({'op': op_key, 'size': size, 'score': float(val)})
+    return pd.DataFrame(rows)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -98,20 +206,21 @@ def load_csv(filepath):
 # ──────────────────────────────────────────────────────────────────────────────
 
 def format_y_axis(value, pos):
-    """Format y-axis labels with comma separators."""
     if value == 0:
         return '0'
-    if value >= 1_000_000:
-        return f'{value/1_000_000:.1f}M'
-    elif value >= 1_000:
-        return f'{value/1_000:.0f}k'
-    return f'{value:.1f}' if isinstance(value, float) and value < 10 else f'{int(value):,}'
+    elif value < 10:
+        return f'{value:.1f}'
+    return f'{int(value):,}'
 
 
-def create_chart(operation_key, operation_label, datasets, canonical_sizes, output_path):
-    """
-    Create a single performance chart comparing V1, V2, V3, and HashSet.
-    """
+def format_x_tick(size):
+    if size >= 1000 and size % 1000 == 0:
+        return f'{size // 1000}K'
+    return f'{size:,}'
+
+
+def create_chart(op_key, title_label, active_series, series_frames, canonical_sizes, output_path):
+    """Create a single comparison line chart across all available series."""
     fig, ax = plt.subplots(figsize=FIGURE_SIZE, dpi=DPI)
     fig.patch.set_alpha(0)
     ax.set_facecolor('none')
@@ -119,27 +228,40 @@ def create_chart(operation_key, operation_label, datasets, canonical_sizes, outp
     x_positions = list(range(len(canonical_sizes)))
     legend_elements = []
 
-    for name, data in datasets.items():
-        values = [
-            data[s].get(operation_key, np.nan) if s in data else np.nan
-            for s in canonical_sizes
-        ]
-        color = COLORS[name]
+    for series_name in active_series:
+        sdf = series_frames[series_name]
+        op_sub = (
+            sdf[sdf['op'] == op_key]
+            .set_index('size')['score']
+            .reindex(canonical_sizes)
+        )
+        vals = op_sub.values.astype(float)
+        color = COLORS[series_name]
 
-        ax.plot(x_positions, values, color=color, linewidth=1.5, zorder=2)
+        ax.plot(x_positions, vals, color=color, linewidth=1.8, zorder=2)
         ax.scatter(
-            x_positions, values,
-            color=color, s=35, marker='o',
-            edgecolors=color, linewidths=1.5, zorder=3
+            x_positions,
+            vals,
+            color=color,
+            s=40,
+            marker='o',
+            edgecolors=color,
+            linewidths=1.5,
+            zorder=3,
         )
 
         legend_elements.append(
             Line2D(
-                [0], [0],
-                marker='o', color='none',
-                markerfacecolor=color, markeredgecolor=color,
-                markeredgewidth=1.5, markersize=8,
-                label=name, linestyle='none'
+                [0],
+                [0],
+                marker='o',
+                color='none',
+                markerfacecolor=color,
+                markeredgecolor=color,
+                markeredgewidth=1.5,
+                markersize=8,
+                label=series_name,
+                linestyle='none',
             )
         )
 
@@ -147,47 +269,54 @@ def create_chart(operation_key, operation_label, datasets, canonical_sizes, outp
     ax.set_axisbelow(True)
 
     ax.set_xticks(x_positions)
-    ax.set_xticklabels([f'{s:,}' for s in canonical_sizes], color='white', fontsize=10)
+    ax.set_xticklabels(
+        [format_x_tick(s) for s in canonical_sizes],
+        color='white',
+        fontsize=10,
+        rotation=25,
+        ha='right',
+    )
     ax.tick_params(axis='x', colors='white', length=0, pad=8)
     ax.set_xlim(-0.4, len(canonical_sizes) - 0.6)
 
     ax.yaxis.set_major_formatter(mticker.FuncFormatter(format_y_axis))
     ax.tick_params(axis='y', colors='white', length=0, pad=8)
-    for label in ax.get_yticklabels():
-        label.set_color('white')
-        label.set_fontsize(10)
+    for tick_label in ax.get_yticklabels():
+        tick_label.set_color('white')
+        tick_label.set_fontsize(10)
 
     for spine in ax.spines.values():
         spine.set_visible(False)
 
     ax.set_xlabel('Size', color='white', fontsize=12, labelpad=12)
     ax.set_ylabel('Time (ns)', color='white', fontsize=11, labelpad=10)
-    ax.set_title(operation_key, color='white', fontsize=15, fontweight='bold', pad=14)
+    ax.set_title(
+        title_label, color='white', fontsize=15, fontweight='bold', pad=14
+    )
 
     leg = ax.legend(
         handles=legend_elements,
         loc='upper center',
-        bbox_to_anchor=(0.5, -0.26),
-        ncol=4,
+        bbox_to_anchor=(0.5, -0.28),
+        ncol=len(legend_elements),
         frameon=False,
         fontsize=12,
         handlelength=1.5,
         handletextpad=0.6,
-        columnspacing=2.0
+        columnspacing=2.2,
     )
-
     for text in leg.get_texts():
         text.set_color('white')
         text.set_fontsize(12)
 
-    plt.tight_layout(rect=[0, 0.18, 1, 1])
+    plt.tight_layout(rect=[0, 0.22, 1, 1])
     fig.savefig(
         output_path,
         dpi=DPI,
         transparent=True,
         bbox_inches='tight',
         facecolor='none',
-        edgecolor='none'
+        edgecolor='none',
     )
     plt.close(fig)
 
@@ -200,31 +329,57 @@ def create_chart(operation_key, operation_label, datasets, canonical_sizes, outp
 # ──────────────────────────────────────────────────────────────────────────────
 
 def main():
-    datasets = {}
-    canonical_sizes = set()
+    series_frames = {}
+    all_sizes = set()
+    all_ops = set()
 
-    for name, path in FILES.items():
-        if not os.path.exists(path):
-            print(f"Error: Required file '{path}' not found.")
-            sys.exit(1)
-        print(f"Loading {path}...")
-        data = load_csv(path)
-        datasets[name] = data
-        canonical_sizes.update(data.keys())
-        print(f"  Loaded {len(data)} sizes for {name}")
+    for series_name in SERIES_ORDER:
+        resolved = resolve_source_file(series_name)
+        if resolved is None:
+            print(f"Note: No CSV found for {series_name}; skipping this series.")
+            continue
+        print(f"Loading {series_name} from {resolved}...")
+        sdf = load_benchmark_file(resolved)
+        series_frames[series_name] = sdf
+        all_sizes.update(sdf['size'].unique())
+        all_ops.update(sdf['op'].unique())
+        print(f"  Loaded {len(sdf)} rows across {sdf['op'].nunique()} operations")
 
-    canonical_sizes = sorted(canonical_sizes)
-    print(f"Unified sizes for x-axis: {canonical_sizes}")
+    active_series = [s for s in SERIES_ORDER if s in series_frames]
+    if not active_series:
+        raise RuntimeError("No benchmark CSV files were found for any series.")
 
+    canonical_sizes = sorted(all_sizes)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    print(f"Generating comparison charts in '{OUTPUT_DIR}'...")
 
-    for csv_col, chart_label in OPERATIONS.items():
-        output_path = os.path.join(OUTPUT_DIR, f'{chart_label}.png')
-        create_chart(csv_col, chart_label, datasets, canonical_sizes, output_path)
-        print(f"  ✓ {chart_label}.png ({os.path.getsize(output_path):,} bytes)")
+    combined_meta = dict(OP_META)
+    for op_key in sorted(all_ops):
+        if op_key not in combined_meta:
+            clean_stem = op_key.replace('benchmark', '')
+            clean_stem = clean_stem[:1].lower() + clean_stem[1:] if clean_stem else op_key
+            combined_meta[op_key] = (clean_stem, clean_stem)
 
-    print("All charts generated successfully!")
+    ctors = sorted(
+        [(k, v[0], v[1]) for k, v in combined_meta.items() if k in all_ops and v[1].startswith('constructor')],
+        key=lambda x: x[1].lower(),
+    )
+    methods = sorted(
+        [(k, v[0], v[1]) for k, v in combined_meta.items() if k in all_ops and not v[1].startswith('constructor')],
+        key=lambda x: x[1].lower(),
+    )
+    ordered_ops = ctors + methods
+
+    generated_files = []
+    for op_key, title_label, fname in ordered_ops:
+        out_path = os.path.join(OUTPUT_DIR, f'{fname}.png')
+        create_chart(op_key, title_label, active_series, series_frames, canonical_sizes, out_path)
+        generated_files.append(out_path)
+
+    with zipfile.ZipFile(ZIP_PATH, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for p in generated_files:
+            zf.write(p, arcname=os.path.basename(p))
+
+    print(f"Generated {len(generated_files)} charts for {active_series} in {OUTPUT_DIR}/ and archived to {ZIP_PATH}")
 
 
 if __name__ == '__main__':

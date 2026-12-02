@@ -115,7 +115,7 @@ final class TreeNode<E> extends Node<E> {
         if (root.parent != null)
             root = root.root();
         int binCount = 0;
-        for (Node<E> node = first; node != null; node = node.next)
+        for (Node<E> node = first; node != null && binCount <= UNTREEIFY_THRESHOLD; node = node.next)
             binCount++;
         TreeNode<E> rl;
         if (binCount <= UNTREEIFY_THRESHOLD || root.right == null || (rl = root.left) == null || rl.left == null) {

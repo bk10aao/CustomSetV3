@@ -1,11 +1,15 @@
+import os
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 from scipy.stats import gmean
 
-hs = pd.read_csv('hashset-results.csv')
-cs = pd.read_csv('custom-set-v3-results.csv')
+hs_path = 'hashset-results_done.csv' if os.path.exists('hashset-results_done.csv') else 'hashset-results.csv'
+cs_path = 'custom-set-v3-results.csv'
+
+hs = pd.read_csv(hs_path)
+cs = pd.read_csv(cs_path)
 
 hs['op'] = hs['Benchmark'].str.split('.').str[-1]
 cs['op'] = cs['Benchmark'].str.split('.').str[-1]
@@ -19,11 +23,11 @@ df = pd.merge(
 
 op_labels = {
     'benchmarkConstructor': 'new Set()',
-    'benchmarkConstructorCapacity': 'new Set(cap)',
-    'benchmarkConstructorCapacityLoadFactor': 'new Set(cap, lf)',
-    'benchmarkConstructorCollection': 'new Set(col)',
+    'benchmarkConstructorCapacity': 'new Set(capacity)',
+    'benchmarkConstructorCapacityLoadFactor': 'new Set(capacity, lf)',
+    'benchmarkConstructorCollection': 'new Set(collection)',
     'benchmarkAdd': 'add(E)',
-    'benchmarkAddAll': 'addAll(col)',
+    'benchmarkAddAll': 'addAll(collection)',
     'benchmarkClear': 'clear()',
     'benchmarkClone': 'clone()',
     'benchmarkContainsHit': 'contains(hit)',
@@ -37,13 +41,15 @@ op_labels = {
     'benchmarkIsEmpty': 'isEmpty()',
     'benchmarkIteratorRemoveAll': 'iter.remove()',
     'benchmarkIterator': 'iterator()',
+    'benchmarkRemoveHit': 'remove(hit)',
+    'benchmarkRemoveMiss': 'remove(miss)',
     'benchmarkRemoveAndReadd': 'remove + add(key)',
     'benchmarkRemoveAndReaddNull': 'remove + add(null)',
     'benchmarkRemoveAndReaddTreeBin': 'remove + add(treeBin)',
     'benchmarkRemoveAllEqualSizeList': 'removeAll(equalList)',
     'benchmarkRemoveAllLargerSet': 'removeAll(largerSet)',
     'benchmarkRemoveAllSmallList': 'removeAll(smallList)',
-    'benchmarkRemoveIf': 'removeIf(pred)',
+    'benchmarkRemoveIf': 'removeIf(predicate)',
     'benchmarkRetainAllJdkHashSetArg': 'retainAll(HashSet)',
     'benchmarkRetainAllList': 'retainAll(list)',
     'benchmarkRetainAllOwnSetArg': 'retainAll(ownSet)',
@@ -56,7 +62,6 @@ op_labels = {
     'benchmarkToString': 'toString()',
 }
 
-# Exclude extreme multi-thousand-fold outliers so standard method speedups remain readable
 excluded_ops = {
     'benchmarkRemoveAllEqualSizeList',
     'benchmarkRetainAllList',
@@ -171,4 +176,7 @@ for spine in ax.spines.values():
 plt.subplots_adjust(left=0.22, right=0.97, top=0.91, bottom=0.15)
 plt.savefig('geometric.png', dpi=300, transparent=True, facecolor='none', edgecolor='none')
 plt.close()
-print("Saved geometric_v3_jdk.png")
+
+for lbl, r in zip(sorted_labels, sorted_ratios):
+    if lbl in ('remove(hit)', 'remove(miss)'):
+        print(f"{lbl}: signed={r:.4f}, mult={abs(r)+1:.2f}x")
